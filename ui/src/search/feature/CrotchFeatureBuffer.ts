@@ -1,5 +1,4 @@
 import PhotoPoseLandmarks from '../../utils/PhotoPoseLandmarks';
-import {LANDMARK_VISIBILITY_ACCEPTABLE_THRESHOLD} from '../constants';
 import {
     getNormal,
     getQuatFromRightUp,
@@ -20,13 +19,8 @@ export default class CrotchFeatureBuffer implements FeatureBuffer {
         for (let i = 0, len = chunk.length; i < len; ++i) {
             const photo = chunk[i];
             const normalized = photo.normalized;
-            const visibility = photo.visibility;
 
             if (!isNormalizedLandmarksWithinBoundary(normalized[12], normalized[11], normalized[24], normalized[23])) {
-                continue;
-            }
-            const conf = Math.min(visibility[12], visibility[11], visibility[24], visibility[23]);
-            if (conf < LANDMARK_VISIBILITY_ACCEPTABLE_THRESHOLD) {
                 continue;
             }
 

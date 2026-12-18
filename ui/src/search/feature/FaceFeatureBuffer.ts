@@ -1,5 +1,4 @@
 import PhotoPoseLandmarks from '../../utils/PhotoPoseLandmarks';
-import {LANDMARK_VISIBILITY_ACCEPTABLE_THRESHOLD} from '../constants';
 import {
     getNormal,
     getQuatFromRightForward,
@@ -20,13 +19,8 @@ export default class FaceFeatureBuffer implements FeatureBuffer {
         for (let i = 0, len = chunk.length; i < len; ++i) {
             const photo = chunk[i];
             const normalized = photo.normalized;
-            const visibility = photo.visibility;
 
             if (!isNormalizedLandmarksWithinBoundary(normalized[8], normalized[7], normalized[10], normalized[9])) {
-                continue;
-            }
-            const conf = Math.min(visibility[8], visibility[7], visibility[10], visibility[9]);
-            if (conf < LANDMARK_VISIBILITY_ACCEPTABLE_THRESHOLD) {
                 continue;
             }
 

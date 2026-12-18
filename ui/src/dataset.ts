@@ -1,4 +1,5 @@
 import {reactive} from 'vue';
+import {FEATURE_VERSION} from './search/constants';
 import {featureBuffers} from './search/feature/feature-buffers';
 import PhotoPoseLandmarks, {NUM_OF_LANDMARKS} from './utils/PhotoPoseLandmarks';
 import {request} from './utils/request';
@@ -15,14 +16,81 @@ export type AttireFilter = 'Nude/Undies' | 'Clothed' | 'Both';
 
 // ─── DatasetFolder (unchanged internal structure) ────────────────────────────
 
+export type DiscardEntry = { filename: string, engine: string };
+
 export class DatasetFolder {
     path: string = '';
+    /** One entry per detected person (several per photo with the multi-person engine). */
     records: PhotoPoseLandmarks[] = [];
     features: {[name: string]: Float32Array }[] =[];
     recordsLoaded: boolean = false;
     landmarksLoaded: boolean = false;
+    /** Every discarded filename, whatever engine discarded it (for counts). */
     discard?: string[];
+    /** Discards keyed by engine: an image is only skipped by the engine that discarded it. */
+    discards: DiscardEntry[] = [];
+    /** Discards not yet written to data.db. */
+    pendingDiscards: DiscardEntry[] = [];
+    /** meta.feature_version of the stored feature buffers (null: unknown / empty folder). */
+    featureVersion: number | null = null;
     disabled?: boolean;
+}
+
+/** Photos with at least one pose, people found and photos scanned (with or without a pose). */
+export function folderStats(folder: DatasetFolder) {
+    const photos = new Set(folder.records.map(r => r.filename));
+    const scanned = new Set(photos);
+    for (const f of folder.discard || []) scanned.add(f);
+    return {photos: photos.size, people: folder.records.length, scanned: scanned.size};
+}
+
+function packLandmarks(record: PhotoPoseLandmarks) {
+    const landmarks = new Float32Array(NUM_OF_LANDMARKS * 7);
+    for (let j = 0; j < NUM_OF_LANDMARKS; ++j) {
+        const offset = j * 7;
+        landmarks[offset] = record.normalized[j][0];
+        landmarks[offset + 1] = record.normalized[j][1];
+        landmarks[offset + 2] = record.normalized[j][2];
+        landmarks[offset + 3] = record.world[j][0];
+        landmarks[offset + 4] = record.world[j][1];
+        landmarks[offset + 5] = record.world[j][2];
+        landmarks[offset + 6] = record.visibility[j];
+    }
+    return landmarks;
+}
+
+function recordPayload(record: PhotoPoseLandmarks) {
+    const features: any = {};
+    for (let name in featureBuffers) {
+        const featureBuffer = featureBuffers[name as keyof typeof featureBuffers];
+        features[name] = arrayBufferToBase64(featureBuffer.create([record]).buffer);
+    }
+    return {
+        filename: record.filename,
+        personIdx: record.personIdx,
+        width: record.width,
+        height: record.height,
+        landmarks: arrayBufferToBase64(packLandmarks(record).buffer),
+        engine: record.engine || null,
+        engineVersion: record.engineVersion,
+        bbox: record.bbox,
+        agreement: record.agreement,
+        quality: record.quality,
+        ...features
+    };
+}
+
+/** Groups records into whole images (saving an image replaces all of its rows). */
+function imagesPayload(records: PhotoPoseLandmarks[]) {
+    const byFile = new Map<string, PhotoPoseLandmarks[]>();
+    for (const r of records) {
+        if (!byFile.has(r.filename)) byFile.set(r.filename, []);
+        byFile.get(r.filename)!.push(r);
+    }
+    return Array.from(byFile.entries()).map(([filename, persons]) => ({
+        filename,
+        persons: persons.sort((a, b) => a.personIdx - b.personIdx).map(recordPayload),
+    }));
 }
 
 // ─── Dataset JSON shape ──────────────────────────────────────────────────────
@@ -35,7 +103,7 @@ type DatasetJson =
 }
     | { folders: string[] };
 
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
+function arrayBufferToBase64(buffer: ArrayBufferLike): string {
     let binary = '';
     const bytes = new Uint8Array(buffer);
     const len = bytes.byteLength;
@@ -235,78 +303,93 @@ const dataset = reactive({
         if (!folder.landmarksLoaded) {
             await this.loadFolderLandmarks(path);
         }
-        
-        const unsavedRecords = folder.records.filter(r => !r.saved);
-        if (unsavedRecords.length === 0 && (!folder.discard || folder.discard.length === 0)) {
+
+        const unsavedFiles = new Set(folder.records.filter(r => !r.saved).map(r => r.filename));
+        if (unsavedFiles.size === 0 && folder.pendingDiscards.length === 0) {
             return;
         }
+        // Every person of an image is sent together: the server replaces all rows of that image.
+        const toSave = folder.records.filter(r => unsavedFiles.has(r.filename));
+        const discardToSend = folder.pendingDiscards.splice(0);
+        const allCurrent = folder.featureVersion === FEATURE_VERSION || folder.records.every(r =>
+            !r.saved || unsavedFiles.has(r.filename) || r.normalized.length !== NUM_OF_LANDMARKS);
 
-        const discardToSend = [...(folder.discard || [])];
-        folder.discard =[];
-
-        const CHUNK_SIZE = 1000;
+        const CHUNK_IMAGES = 500;
         const DISCARD_CHUNK_SIZE = 10000;
-        
+        const images = imagesPayload(toSave);
+
         try {
-            let recordIndex = 0;
+            let imageIndex = 0;
             let discardIndex = 0;
-            
-            while (recordIndex < unsavedRecords.length || discardIndex < discardToSend.length) {
-                const recordChunk = unsavedRecords.slice(recordIndex, recordIndex + CHUNK_SIZE);
+            while (imageIndex < images.length || discardIndex < discardToSend.length) {
+                const imageChunk = images.slice(imageIndex, imageIndex + CHUNK_IMAGES);
                 const discardChunk = discardToSend.slice(discardIndex, discardIndex + DISCARD_CHUNK_SIZE);
-                
-                recordIndex += CHUNK_SIZE;
+                imageIndex += CHUNK_IMAGES;
                 discardIndex += DISCARD_CHUNK_SIZE;
-                
-                const recordsPayload = recordChunk.map(record => {
-                    record.saved = true;
-                    const landmarks = new Float32Array(NUM_OF_LANDMARKS * 7);
-                    for (let j = 0; j < NUM_OF_LANDMARKS; ++j) {
-                        const offset = j * 7;
-                        landmarks[offset] = record.normalized[j][0];
-                        landmarks[offset + 1] = record.normalized[j][1];
-                        landmarks[offset + 2] = record.normalized[j][2];
-                        landmarks[offset + 3] = record.world[j][0];
-                        landmarks[offset + 4] = record.world[j][1];
-                        landmarks[offset + 5] = record.world[j][2];
-                        landmarks[offset + 6] = record.visibility[j];
-                    }
-                    
-                    const features: any = {};
-                    for (let name in featureBuffers) {
-                        const featureBuffer = featureBuffers[name as keyof typeof featureBuffers];
-                        features[name] = arrayBufferToBase64(featureBuffer.create([record]).buffer);
-                    }
-
-                    return {
-                        filename: record.filename,
-                        width: record.width,
-                        height: record.height,
-                        landmarks: arrayBufferToBase64(landmarks.buffer),
-                        ...features
-                    };
-                });
-
-                const payload = {
-                    records: recordsPayload,
-                    discard: discardChunk
-                };
+                const last = imageIndex >= images.length && discardIndex >= discardToSend.length;
 
                 const res = await request('/ds/records_db?path=' + encodeURIComponent(folder.path), {
                     method: 'post',
-                    body: JSON.stringify(payload),
+                    body: JSON.stringify({
+                        images: imageChunk,
+                        discards: discardChunk,
+                        // Only claim the new feature version once every record has been rewritten.
+                        featureVersion: last && allCurrent ? FEATURE_VERSION : undefined,
+                    }),
                     headers: { 'Content-Type': 'application/json' }
                 });
-                
                 if (!res.ok) {
-                    throw new Error(`Server returned ${res.status} ${res.statusText}`);
+                    const detail = await res.text().catch(() => '');
+                    throw new Error(`Server returned ${res.status} ${res.statusText}` + (detail ? `: ${detail}` : ''));
                 }
             }
+            toSave.forEach(r => r.saved = true);
+            if (allCurrent) folder.featureVersion = FEATURE_VERSION;
         } catch (e) {
-            unsavedRecords.forEach(r => r.saved = false);
-            folder.discard.push(...discardToSend);
+            folder.pendingDiscards.push(...discardToSend);
             throw e;
         }
+    },
+
+    /**
+     * Writes scan results directly (used by the scanner). Each listed image has all of its rows
+     * replaced; discards are recorded for the given engine.
+     */
+    async saveImageResults(path: string, images: { filename: string, persons: PhotoPoseLandmarks[] }[], discards: DiscardEntry[]) {
+        const folder = this.getFolder(path);
+        if (!folder.landmarksLoaded) {
+            await this.loadFolderLandmarks(path);
+        }
+        const res = await request('/ds/records_db?path=' + encodeURIComponent(folder.path), {
+            method: 'post',
+            body: JSON.stringify({
+                images: images.filter(i => i.persons.length).map(i => ({
+                    filename: i.filename,
+                    persons: i.persons.map(recordPayload),
+                })),
+                discards,
+                featureVersion: folder.featureVersion === FEATURE_VERSION || !folder.records.length ? FEATURE_VERSION : undefined,
+            }),
+            headers: {'Content-Type': 'application/json'}
+        });
+        if (!res.ok) {
+            const detail = await res.text().catch(() => '');
+            throw new Error(`Server returned ${res.status} ${res.statusText}` + (detail ? `: ${detail}` : ''));
+        }
+        if (!folder.records.length) folder.featureVersion = FEATURE_VERSION;
+        for (const d of discards) {
+            folder.discards.push(d);
+            if (!folder.discard) folder.discard = [];
+            if (!folder.discard.includes(d.filename)) folder.discard.push(d.filename);
+        }
+    },
+
+    /** Drops the in-memory copy and loads the folder again from data.db. */
+    async reloadFolder(path: string) {
+        const folder = this.getFolder(path);
+        folder.recordsLoaded = false;
+        folder.landmarksLoaded = false;
+        await this.loadFolderRecords(path);
     },
 
     async loadFolderRecords(path: string) {
@@ -314,16 +397,21 @@ const dataset = reactive({
         if (folder.recordsLoaded) {
             return;
         }
-        
+
         const res = await request(`/ds/records_db?path=${encodeURIComponent(path)}`);
         if (!res.ok) {
-            throw new Error(`Failed to load records: Server returned ${res.status} ${res.statusText}`);
+            const detail = await res.text().catch(() => '');
+            throw new Error(`Failed to load records: Server returned ${res.status} ${res.statusText}` + (detail ? `: ${detail}` : ''));
         }
-        
+
         const json = await res.json();
         folder.records = [];
         folder.features =[];
-        
+        const storedFeatureVersion: number | null = json.meta?.featureVersion ?? null;
+        // Old folders (feature version 1, or none recorded) are recomputed from their landmarks.
+        const recomputeAll = json.records.length > 0 && storedFeatureVersion !== FEATURE_VERSION;
+        folder.featureVersion = json.records.length ? storedFeatureVersion : FEATURE_VERSION;
+
         const featuresMap: { [name: string]: Float32Array[] } = {};
         for (let name in featureBuffers) {
             featuresMap[name] =[];
@@ -334,10 +422,16 @@ const dataset = reactive({
             const r = json.records[i];
             const record = new PhotoPoseLandmarks();
             record.filename = r.filename;
+            record.personIdx = r.personIdx ?? 0;
             record.width = r.width;
             record.height = r.height;
+            record.engine = r.engine || 'mediapipe-legacy-cpu';
+            record.engineVersion = r.engineVersion ?? null;
+            record.bbox = r.bbox ?? null;
+            record.agreement = r.agreement ?? null;
+            record.quality = r.quality ?? null;
             record.saved = true;
-            
+
             if (r.landmarks) {
                 const lmBuf = new Float32Array(base64ToArrayBuffer(r.landmarks));
                 for (let j = 0; j < NUM_OF_LANDMARKS; ++j) {
@@ -347,8 +441,9 @@ const dataset = reactive({
                     record.visibility.push(lmBuf[offset + 6]);
                 }
             }
+            const hasLandmarks = record.normalized.length === NUM_OF_LANDMARKS;
 
-            let missingFeature = false;
+            let missingFeature = recomputeAll && hasLandmarks;
             for (let name in featureBuffers) {
                 if (!r[name]) {
                     missingFeature = true;
@@ -356,11 +451,11 @@ const dataset = reactive({
                 }
             }
 
-            if (missingFeature) {
+            if (missingFeature && hasLandmarks) {
                 record.saved = false;
                 needsSave = true;
                 for (let name in featureBuffers) {
-                    if (!r[name]) {
+                    if (recomputeAll || !r[name]) {
                         const featureBuffer = featureBuffers[name as keyof typeof featureBuffers];
                         const featBuf = featureBuffer.create([record]);
                         r[name] = arrayBufferToBase64(featBuf.buffer);
@@ -369,19 +464,19 @@ const dataset = reactive({
             }
 
             folder.records.push(record);
-            
+
             const chunkIdx = Math.floor(i / DATASET_CHUNK_SIZE);
             if (!folder.features[chunkIdx]) {
                 folder.features[chunkIdx] = {};
             }
-            
+
             for (let name in featureBuffers) {
                 let featBuf: Float32Array;
                 if (r[name]) {
                     featBuf = new Float32Array(base64ToArrayBuffer(r[name]));
                 } else {
                     const featureBuffer = featureBuffers[name as keyof typeof featureBuffers];
-                    if (record.normalized.length === NUM_OF_LANDMARKS) {
+                    if (hasLandmarks) {
                         featBuf = featureBuffer.create([record]);
                     } else {
                         const dummy = new PhotoPoseLandmarks();
@@ -401,13 +496,15 @@ const dataset = reactive({
                 featuresMap[name][chunkIdx].set(featBuf, localIdx * featBuf.length);
             }
         }
-        
-        folder.discard = json.discard ||[];
+
+        folder.discards = json.discards || (json.discard || []).map((filename: string) => ({filename, engine: 'mediapipe-legacy-cpu'}));
+        folder.discard = json.discard || Array.from(new Set(folder.discards.map(d => d.filename)));
+        folder.pendingDiscards = [];
         folder.recordsLoaded = true;
         folder.landmarksLoaded = true;
 
         if (needsSave) {
-            this.saveFolderRecords(path);
+            this.saveFolderRecords(path).catch(e => console.error('Failed to save recomputed features:', e));
         }
     },
 

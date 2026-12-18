@@ -1,0 +1,10 @@
+{
+  "images": {
+    "standing_front.jpg": ["normal"],
+    "yoga/downward_dog.jpg": ["yoga/floor"],
+    "handstand_01.jpg": ["inverted"],
+    "couch_crossed_legs.jpg": ["occluded"],
+    "beach_far.jpg": ["small-subject", "high-res"],
+    "dance_pair.jpg": ["multi-person"]
+  }
+}

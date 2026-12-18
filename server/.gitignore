@@ -21,3 +21,7 @@ yarn-error.log*
 *.njsproj
 *.sln
 *.sw?
+
+# ONNX models (downloaded by tools/fetch_models.py, checked by SHA-256)
+/models/*.onnx
+/models/*.zip

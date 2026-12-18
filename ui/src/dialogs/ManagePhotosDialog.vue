@@ -46,10 +46,24 @@
                 </button>
                 <button class="normal"
                         style="font-size: 14px; margin-left: 8px;"
+                        @click="onRescan"
+                        :disabled="!anyChecked"
+                        title="Rescan photos whose poses came from another engine"
+                >
+                    Rescan with current engine
+                </button>
+                <button class="normal"
+                        style="font-size: 14px; margin-left: 8px;"
                         @click="onClearDiscarded"
                         :disabled="!anyChecked"
                 >
                     Clear Discarded
+                </button>
+                <button class="normal"
+                        style="font-size: 14px; margin-left: 8px;"
+                        @click="showScanSettingsDialog = true"
+                >
+                    Scan Settings
                 </button>
             </div>
 
@@ -90,7 +104,7 @@
                         <input type="checkbox" :checked="checked[folder.path]" style="pointer-events: none;">
                         <span class="path-text" :title="folder.path">{{ folder.path }}</span>
                     </div>
-                    <div class="record-count">{{ folder.records.length }} Poses / {{ (folder.records.length + (folder.discard?.length || 0)) }} Scanned</div>
+                    <div class="record-count" :title="`${stats(folder).people} people found`">{{ stats(folder).photos }} Poses / {{ stats(folder).scanned }} Scanned</div>
                     <div class="label-pill">{{ dataset.getGenderForPath(folder.path) || 'Unknown' }}</div>
                     <div class="label-pill">{{ dataset.getAttireForPath(folder.path) || 'Unknown' }}</div>
                     <div class="label-pill" :class="folder.disabled ? 'status-disabled' : 'status-enabled'">
@@ -113,7 +127,9 @@
 
     <scan-photos-dialog v-model:visible="showScanPhotosDialog"
                         :paths="scanPaths"
+                        :rescan="rescan"
     />
+    <scan-settings-dialog v-model:visible="showScanSettingsDialog"/>
 </template>
 
 <script src="./ManagePhotosDialog.ts"></script>

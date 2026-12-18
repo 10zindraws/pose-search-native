@@ -109,6 +109,20 @@
                 </div>
             </div>
 
+            <!-- Reliability (match-time visibility gating) -->
+            <div class="reliability">
+                <label class="cols" style="align-items: center; gap: 6px;"
+                       title="Minimum landmark visibility for the joints a search uses. 0.01 = old behaviour (BlazePose guesses are used); higher ignores guessed and disputed joints.">
+                    <span>Strictness</span>
+                    <input class="fill" type="range" min="0.01" max="0.9" step="0.01" v-model.number="searchSettings.strictness">
+                    <span style="width: 30px; text-align: right;">{{ searchSettings.strictness.toFixed(2) }}</span>
+                </label>
+                <label class="cols" style="align-items: center; gap: 6px; margin-top: 2px;">
+                    <input type="checkbox" v-model="searchSettings.hideLowQuality">
+                    <span>Hide low-quality detections</span>
+                </label>
+            </div>
+
             <!-- Controls hint -->
             <div style="margin-top: 4px;">
                 <div>Wheel: Rotate Camera / Zoom</div>
@@ -254,6 +268,15 @@
     .gender-label {
         user-select: none;
     }
+}
+
+.reliability {
+    margin-top: 8px;
+    padding: 6px 8px;
+    border: solid 1px #D9D9D9;
+    border-radius: 4px;
+    background: #fff;
+    color: #000;
 }
 
 /* Small resolved-folder count hint */

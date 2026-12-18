@@ -3,7 +3,7 @@
                   modal
                   title="Scan Photos"
     >
-        <div style="width: 720px; height: 480px; max-width: 100%; max-height: 100%;"
+        <div style="width: 760px; height: 600px; max-width: 100%; max-height: 100%;"
              class="wrapper rows"
         >
             <div class="cols"
@@ -22,8 +22,29 @@
                     {{ stop ? 'Stopping' : 'Stop' }}
                 </button>
             </div>
-            <div style="margin-bottom: 8px; font-size: 12px;">
-                Remaining: {{ remaining }}
+            <div class="cols" style="margin-bottom: 8px; font-size: 12px; gap: 16px; flex-wrap: wrap;">
+                <div>Remaining: {{ remaining }}</div>
+                <div>{{ imagesPerSec.toFixed(2) }} images/sec</div>
+                <div>{{ peopleFound }} people found<span v-if="lowQuality"> ({{ lowQuality }} low quality)</span></div>
+                <div v-if="errors" class="error-text">{{ errors }} errors (see console)</div>
+            </div>
+            <div class="engine-info" v-if="status">
+                <div>
+                    <b>{{ status.engine }}</b>
+                    <span v-if="settings.engine === 'blazepose-tasks'"> · {{ settings.accuracyMode }}</span>
+                    · BlazePose on
+                    <span :class="status.delegate === 'GPU' ? 'ok-text' : 'warn-text'">{{ status.delegate || 'starting…' }}</span>
+                    <template v-if="status.serverEp">
+                        · detector/referee on
+                        <span :class="status.serverEp === 'dml' ? 'ok-text' : 'warn-text'">{{ status.serverEp === 'dml' ? 'GPU (DirectML)' : status.serverEp.toUpperCase() }}</span>
+                    </template>
+                    <span v-if="status.gpuNames.length"> · {{ status.gpuNames.join(', ') }}</span>
+                </div>
+                <div v-for="w in status.warnings" :key="w" class="warn-text">⚠ {{ w }}</div>
+                <div v-if="stages.length" class="stages">
+                    <span v-for="s in stages" :key="s.name">{{ s.name }} {{ s.avgMs.toFixed(0) }} ms</span>
+                    <span class="hint">(avg per image; stages of concurrent images overlap)</span>
+                </div>
             </div>
             <div v-if="currFile"
                  style="margin-bottom: 8px; white-space: nowrap; overflow:hidden; text-overflow: ellipsis; font-size: 12px;"
@@ -60,6 +81,37 @@
 
 <style lang="scss" scoped>
 .wrapper {
+    .engine-info {
+        margin-bottom: 8px;
+        padding: 6px 8px;
+        font-size: 12px;
+        line-height: 1.6em;
+        border: solid 1px #D9D9D9;
+        border-radius: 3px;
+        background: #FAFAFA;
+
+        .stages span {
+            margin-right: 10px;
+        }
+
+        .hint {
+            color: #999;
+        }
+    }
+
+    .ok-text {
+        color: #1F8A3B;
+        font-weight: 600;
+    }
+
+    .warn-text {
+        color: #B26A00;
+    }
+
+    .error-text {
+        color: #E81123;
+    }
+
     .progress-bar {
         position: relative;
         height: 24px;

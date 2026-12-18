@@ -1,12 +1,14 @@
 import {computed, defineComponent, onMounted, onBeforeUnmount, reactive, ref} from 'vue';
 import PopupDialog from '../components/popup/PopupDialog/PopupDialog.vue';
-import {DatasetFolder, GenderCategory, AttireCategory, useDataset} from '../dataset';
+import {DatasetFolder, GenderCategory, AttireCategory, folderStats, useDataset} from '../dataset';
 import {showConfirmDialog, showSelectFolderDialog, showAlertDialog} from './dialogs';
 import ScanPhotosDialog from './ScanPhotosDialog.vue';
+import ScanSettingsDialog from './ScanSettingsDialog.vue';
+import {useScanSettings} from '../scan/settings';
 import {request} from '../utils/request';
 
 export default defineComponent({
-    components: {PopupDialog, ScanPhotosDialog},
+    components: {PopupDialog, ScanPhotosDialog, ScanSettingsDialog},
     props: {
         visible: Boolean,
     },
@@ -20,7 +22,10 @@ export default defineComponent({
         });
 
         const showScanPhotosDialog = ref(false);
+        const showScanSettingsDialog = ref(false);
         const scanPaths = ref<string[]>([]);
+        const rescan = ref(false);
+        const scanSettings = useScanSettings();
 
         const lastChosenGender = ref<GenderCategory>(localStorage.getItem('last-gender') as GenderCategory || 'Female');
         const lastChosenAttire = ref<AttireCategory>(localStorage.getItem('last-attire') as AttireCategory || 'Nude/Undies');
@@ -140,8 +145,28 @@ export default defineComponent({
             if ('Notification' in window && Notification.permission !== 'granted') {
                 Notification.requestPermission();
             }
+            rescan.value = false;
             scanPaths.value = dataset.folders.filter(folder => checked[folder.path]).map(folder => folder.path);
             showScanPhotosDialog.value = !!scanPaths.value.length;
+        }
+
+        /** Rescan photos whose poses came from another engine (rows are replaced; nothing is deleted otherwise). */
+        async function onRescan() {
+            const paths = dataset.folders.filter(folder => checked[folder.path]).map(folder => folder.path);
+            if (!paths.length) return;
+            const msg = `Rescan the selected folders with the current engine (${scanSettings.engine})? ` +
+                'Photos scanned by another engine get new poses; if the new engine finds nobody, the old pose is kept.';
+            if (!await showConfirmDialog(msg)) return;
+            if ('Notification' in window && Notification.permission !== 'granted') {
+                Notification.requestPermission();
+            }
+            rescan.value = true;
+            scanPaths.value = paths;
+            showScanPhotosDialog.value = true;
+        }
+
+        function stats(folder: DatasetFolder) {
+            return folderStats(folder);
         }
 
         async function onClearDiscarded() {
@@ -152,6 +177,8 @@ export default defineComponent({
                 for (const path of selectedPaths) {
                     const folder = dataset.getFolder(path);
                     folder.discard =[];
+                    folder.discards = [];
+                    folder.pendingDiscards = [];
                     await request('/ds/clear_discard?path=' + encodeURIComponent(folder.path), { method: 'post' });
                 }
                 showAlertDialog("Discarded lists cleared.");
@@ -239,7 +266,12 @@ export default defineComponent({
             checked,
             anyChecked,
             showScanPhotosDialog,
+            showScanSettingsDialog,
             scanPaths,
+            rescan,
+            scanSettings,
+            onRescan,
+            stats,
             showPicker,
             pendingPath,
             pendingGender,

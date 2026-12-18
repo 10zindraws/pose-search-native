@@ -1,160 +1,51 @@
 import {computed, defineComponent, onBeforeUnmount, PropType, ref, watch} from 'vue';
 import NormalizedLandmarksCanvas from '../components/NormalizedLandmarksCanvas/NormalizedLandmarksCanvas.vue';
 import PopupDialog from '../components/popup/PopupDialog/PopupDialog.vue';
-import {useDataset} from '../dataset';
-import {loadImage} from '../utils/image';
-import PhotoPoseLandmarks, {NUM_OF_LANDMARKS} from '../utils/PhotoPoseLandmarks';
-import {BASE_PATH, request} from '../utils/request';
+import {DiscardEntry, useDataset} from '../dataset';
+import {createEngine, EngineStatus, fileUrl, ScanEngine, ScannedImage} from '../scan/engines';
+import {useScanSettings} from '../scan/settings';
+import {StageSummary, StageTimer} from '../scan/timing';
+import PhotoPoseLandmarks from '../utils/PhotoPoseLandmarks';
+import {request} from '../utils/request';
 import {showAlertDialog} from './dialogs';
 
-type DetectPoseResults = {
-    normalizedLandmarks: { point:[number, number, number], visibility: number }[];
-    worldLandmarks: { point:[number, number, number], visibility: number }[];
-};
-
 /*
- * Analysis of the ~3200 images scan limit issue:
- * 
- * The issue where scanning stops at around 3200 images is NOT caused by the size of the SQLite database 
- * (`data.db`) or the number of images in a single directory. SQLite can easily handle millions of rows, 
- * and the payload size for 3200 records is only a few megabytes, well within the 50MB limit.
- * 
- * The actual root cause is a memory leak in the MediaPipe WebAssembly worker (`detect-pose.worker.js`). 
- * When a worker processes too many images (around 800 images per worker), it runs out of memory (OOM) 
- * and silently crashes without throwing an error. With 4 concurrent workers, this happens at exactly 
- * ~3200 images (4 * 800 = 3200). When all workers silently crash, the `WorkerPool` queue hangs forever, 
- * causing the scan to stop progressing.
- * 
- * Therefore, distributing `.pose_search` folders into subdirectories (as suggested) would NOT fix the 
- * issue for large flat directories and would introduce unnecessary complexity and backward compatibility 
- * issues.
- * 
- * The correct and robust solution is to:
- * 1. Proactively terminate and restart each worker after processing a certain number of images (e.g., 200) 
- *    to prevent the OOM crash.
- * 2. Add timeouts to `loadImage`, `createImageBitmap`, and the worker execution to ensure that if a 
- *    worker or image load hangs for any reason, the task is rejected and the queue continues to progress.
+ * Scanning runs through a ScanEngine (see scan/engines.ts):
+ *  - workers are recycled every N images (MediaPipe WASM leaks memory; the old ~3200-image hang),
+ *  - every worker task, image load and bitmap creation has a timeout so the queue always progresses,
+ *  - per-stage timing and images/sec are shown live.
+ *
+ * Skip logic: an image is skipped if it already has records, or if the *current* engine discarded
+ * it. Images discarded by another engine are scanned again. With `rescan`, images whose records
+ * all come from another engine are scanned again too (their rows are replaced when a pose is found).
  */
 
-class WorkerPool {
-    workers: Worker[] =[];
-    idle: Worker[] =[];
-    queue: { image: HTMLImageElement, resolve: Function, reject: Function }[] =[];
-    workerTaskCount: Map<Worker, number> = new Map();
+type Landmark = { point: [number, number, number], visibility: number };
 
-    constructor(size: number) {
-        for (let i = 0; i < size; i++) {
-            this.addWorker();
-        }
-    }
+function isImage(fileName: string) {
+    fileName = fileName.toLowerCase();
+    const ext = fileName.substring(fileName.lastIndexOf('.') + 1);
+    return ['jpg', 'jpeg', 'jfif', 'pjpeg', 'pjp', 'png', 'apng', 'gif', 'avif', 'webp', 'bmp'].includes(ext);
+}
 
-    addWorker() {
-        const w = new Worker('/assets/detect-pose.worker.js', {type: 'classic'});
-        this.workers.push(w);
-        this.idle.push(w);
-        this.workerTaskCount.set(w, 0);
-    }
-
-    async detect(image: HTMLImageElement): Promise<DetectPoseResults> {
-        return new Promise((resolve, reject) => {
-            this.queue.push({ image, resolve, reject });
-            this.pump();
-        });
-    }
-
-    async pump() {
-        if (this.queue.length === 0 || this.idle.length === 0) return;
-        const task = this.queue.shift()!;
-        const worker = this.idle.shift()!;
-
-        try {
-            const MAX_SIZE = 1000;
-            let bitmap: ImageBitmap;
-            
-            const createBitmap = async () => {
-                if (task.image.width > MAX_SIZE || task.image.height > MAX_SIZE) {
-                    const scale = MAX_SIZE / Math.max(task.image.width, task.image.height);
-                    const width = Math.floor(task.image.width * scale);
-                    const height = Math.floor(task.image.height * scale);
-                    
-                    try {
-                        return await createImageBitmap(task.image, { resizeWidth: width, resizeHeight: height, resizeQuality: 'low' });
-                    } catch (e) {
-                        let canvas: HTMLCanvasElement | OffscreenCanvas;
-                        if (typeof OffscreenCanvas !== 'undefined') {
-                            canvas = new OffscreenCanvas(width, height);
-                        } else {
-                            canvas = document.createElement('canvas');
-                            canvas.width = width;
-                            canvas.height = height;
-                        }
-                        const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
-                        ctx.drawImage(task.image, 0, 0, width, height);
-                        return await createImageBitmap(canvas);
-                    }
-                } else {
-                    return await createImageBitmap(task.image);
-                }
-            };
-
-            bitmap = await Promise.race([
-                createBitmap(),
-                new Promise<ImageBitmap>((_, reject) => setTimeout(() => reject(new Error('createImageBitmap timeout')), 15000))
-            ]);
-
-            let timeoutId = setTimeout(() => {
-                worker.terminate();
-                const index = this.workers.indexOf(worker);
-                if (index !== -1) this.workers.splice(index, 1);
-                this.workerTaskCount.delete(worker);
-                this.addWorker();
-                this.pump();
-                task.reject(new Error('Worker timeout'));
-            }, 15000);
-
-            worker.onmessage = (e) => {
-                clearTimeout(timeoutId);
-                let count = this.workerTaskCount.get(worker) || 0;
-                count++;
-                if (count >= 200) {
-                    worker.terminate();
-                    const index = this.workers.indexOf(worker);
-                    if (index !== -1) this.workers.splice(index, 1);
-                    this.workerTaskCount.delete(worker);
-                    this.addWorker();
-                } else {
-                    this.workerTaskCount.set(worker, count);
-                    this.idle.push(worker);
-                }
-                this.pump();
-                if (e.data) task.resolve(e.data);
-                else task.reject(new Error('Failed to run model'));
-            };
-            worker.onerror = (err) => {
-                clearTimeout(timeoutId);
-                worker.terminate();
-                const index = this.workers.indexOf(worker);
-                if (index !== -1) this.workers.splice(index, 1);
-                this.workerTaskCount.delete(worker);
-                this.addWorker();
-                this.pump();
-                task.reject(err);
-            };
-            
-            worker.postMessage(bitmap,[bitmap]);
-        } catch (err) {
-            this.idle.push(worker);
-            this.pump();
-            task.reject(err);
-        }
-    }
-
-    terminate() {
-        this.workers.forEach(w => w.terminate());
-        this.workers =[];
-        this.idle =[];
-        this.workerTaskCount.clear();
-    }
+function toRecords(filename: string, image: ScannedImage, engine: ScanEngine): PhotoPoseLandmarks[] {
+    const version = engine.version();
+    return image.persons.map((person, idx) => {
+        const r = new PhotoPoseLandmarks();
+        r.filename = filename;
+        r.personIdx = idx;
+        r.width = image.width;
+        r.height = image.height;
+        r.normalized = person.candidate.normalized.map(p => [p[0], p[1], p[2]]);
+        r.world = person.candidate.world.map(p => [p[0], p[1], p[2]]);
+        r.visibility = [...person.candidate.visibility];
+        r.engine = engine.id;
+        r.engineVersion = version;
+        r.bbox = person.bbox;
+        r.agreement = person.agreement;
+        r.quality = person.quality;
+        return r;
+    });
 }
 
 export default defineComponent({
@@ -162,21 +53,24 @@ export default defineComponent({
     props: {
         paths: Array as PropType<string[]>,
         visible: Boolean,
+        /** Also rescan images whose records come from another engine. */
+        rescan: Boolean,
     },
     emits: ['update:visible'],
     setup(props, ctx) {
         const dataset = useDataset();
+        const settings = useScanSettings();
         const total = ref(0);
         const progress = ref(0);
         const percent = computed(function () {
-            return Math.round(progress.value / total.value * 100);
+            return total.value ? Math.round(progress.value / total.value * 100) : 0;
         });
         const progressText = computed(function () {
             return `${progress.value} / ${total.value}`;
         });
         const currFile = ref('');
         const prevImgUrl = ref('');
-        const landmarks = ref<{ point:[number, number, number], visibility: number }[]>([]);
+        const landmarks = ref<Landmark[]>([]);
         const currImgUrl = ref('');
         const remainingSecs = ref(0);
         const remaining = computed(function () {
@@ -193,9 +87,15 @@ export default defineComponent({
             return `${padZero(hours)}:${padZero(mins)}:${padZero(secs)}`;
         });
         const stop = ref(false);
+        const status = ref<EngineStatus | null>(null);
+        const stages = ref<StageSummary[]>([]);
+        const imagesPerSec = ref(0);
+        const errors = ref(0);
+        const peopleFound = ref(0);
+        const lowQuality = ref(0);
         const SAVE_EVERY_N = 10;
-        
-        let pool: WorkerPool | null = null;
+
+        let engine: ScanEngine | null = null;
 
         watch(() => props.visible, function (visible) {
             if (!visible || !props.paths?.length) {
@@ -203,12 +103,6 @@ export default defineComponent({
             }
             start();
         });
-
-        function isImage(fileName: string) {
-            fileName = fileName.toLowerCase();
-            const ext = fileName.substring(fileName.lastIndexOf('.') + 1);
-            return['jpg', 'jpeg', 'jfif', 'pjpeg', 'pjp', 'png', 'apng', 'gif', 'avif', 'webp', 'bmp'].includes(ext);
-        }
 
         let tid: number = 0;
 
@@ -227,15 +121,21 @@ export default defineComponent({
             }
         }
 
+        async function disposeEngine() {
+            if (engine) {
+                const e = engine;
+                engine = null;
+                await e.dispose().catch(err => console.error(err));
+            }
+        }
+
         onBeforeUnmount(function () {
             stopCountdown();
-            if (pool) {
-                pool.terminate();
-                pool = null;
-            }
+            disposeEngine();
         });
 
         async function start() {
+            const timer = new StageTimer();
             try {
                 total.value = 0;
                 progress.value = 0;
@@ -245,139 +145,135 @@ export default defineComponent({
                 currImgUrl.value = '';
                 prevImgUrl.value = '';
                 landmarks.value = [];
-                const jobs: { folder: string, images: string[] }[] =[];
+                status.value = null;
+                stages.value = [];
+                imagesPerSec.value = 0;
+                errors.value = 0;
+                peopleFound.value = 0;
+                lowQuality.value = 0;
+
+                const engineId = settings.engine;
+                const jobs: { folder: string, images: string[] }[] = [];
                 for (let path of props.paths!) {
-                    const res = await request('/fs/files?path=' + path);
+                    const res = await request('/fs/files?path=' + encodeURIComponent(path));
                     const json: string[] = await res.json();
+                    await dataset.loadFolderRecords(path);
                     const folder = dataset.getFolder(path);
-                    const existed = new Set(folder.records.map(record => record.filename));
-                    if (folder.discard) {
-                        for (let filename of folder.discard) {
-                            existed.add(filename);
-                        }
+                    const enginesByFile = new Map<string, Set<string>>();
+                    for (const r of folder.records) {
+                        if (!enginesByFile.has(r.filename)) enginesByFile.set(r.filename, new Set());
+                        enginesByFile.get(r.filename)!.add(r.engine);
                     }
+                    const discardedByThisEngine = new Set(folder.discards.filter(d => d.engine === engineId).map(d => d.filename));
                     const images = json.filter(file => {
-                        return isImage(file) && !existed.has(file);
+                        if (!isImage(file) || discardedByThisEngine.has(file)) return false;
+                        const engines = enginesByFile.get(file);
+                        if (!engines) return true;
+                        return props.rescan && !engines.has(engineId);
                     });
                     total.value += images.length;
                     jobs.push({folder: path, images});
                 }
                 if (!total.value) {
-                    showAlertDialog('No new photo found.');
+                    showAlertDialog(props.rescan ? 'Every photo was already scanned with the current engine.' : 'No new photo found.');
                     ctx.emit('update:visible', false);
                     return;
                 }
-                remainingSecs.value = 15 * total.value;
+
+                engine = createEngine(settings);
+                status.value = engine.status();
+                status.value = await engine.init();
+                timer.reset();
                 startCountdown();
 
-                const CONCURRENCY = navigator.hardwareConcurrency ? Math.min(navigator.hardwareConcurrency, 16) : 4;
-                pool = new WorkerPool(CONCURRENCY);
-
-                let avgTime = 0;
-                let isSaving = false;
-                let lastSaveProgress = 0;
-
                 for (let job of jobs) {
-                    const folder = dataset.getFolder(job.folder);
-                    await dataset.loadFolderLandmarks(folder.path);
+                    if (stop.value || !engine) break;
+                    const eng: ScanEngine = engine;
+                    const folderPath = job.folder + (job.folder.endsWith('/') ? '' : '/');
+                    let pendingImages: { filename: string, persons: PhotoPoseLandmarks[] }[] = [];
+                    let pendingDiscards: DiscardEntry[] = [];
+                    let saving: Promise<void> = Promise.resolve();
 
-                    const tasks = job.images.map(img => async () => {
-                        if (stop.value) return;
-
-                        const path = job.folder + (job.folder.endsWith('/') ? '' : '/') + img;
-                        const url = BASE_PATH + '/fs/file?path=' + path;
-                        const startTime = Date.now();
-
-                        let image: HTMLImageElement | null = null;
-                        try {
-                            image = await loadImage(url);
-                        } catch (e) {
-                            console.error(e);
-                        }
-
-                        if (image && pool) {
-                            let result: DetectPoseResults | null = null;
-                            let errorOccurred = false;
-                            try {
-                                result = await pool.detect(image);
-                            } catch (e) {
-                                console.error('Detection failed for', path, e);
-                                errorOccurred = true;
-                            }
-
-                            if (!errorOccurred) {
-                                if (result && result.normalizedLandmarks && result.normalizedLandmarks.length === NUM_OF_LANDMARKS) {
-                                    const record = new PhotoPoseLandmarks();
-                                    record.filename = img;
-                                    record.width = image.width;
-                                    record.height = image.height;
-                                    for (let i = 0, len = result.normalizedLandmarks.length; i < len; ++i) {
-                                        record.normalized.push(result.normalizedLandmarks[i].point);
-                                        record.world.push(result.worldLandmarks[i].point);
-                                        record.visibility.push(result.normalizedLandmarks[i].visibility);
-                                    }
-                                    folder.records.push(record);
-                                } else {
-                                    folder.discard = folder.discard ||[];
-                                    folder.discard.push(img);
-                                }
-                            }
-                            
-                            currFile.value = path;
-                            currImgUrl.value = url;
-                            landmarks.value = result ? result.normalizedLandmarks :[];
-                            prevImgUrl.value = url;
-                        }
-
-                        let dt = Date.now() - startTime;
-                        avgTime = (avgTime * progress.value + dt) / (progress.value + 1);
-                        progress.value += 1;
-                        remainingSecs.value = Math.round(avgTime / 1000 * (total.value - progress.value) / CONCURRENCY);
-
-                        if (progress.value - lastSaveProgress >= SAVE_EVERY_N && !isSaving) {
-                            isSaving = true;
-                            lastSaveProgress = progress.value;
-                            dataset.saveFolderRecords(job.folder).catch(e => {
+                    const flush = () => {
+                        const images = pendingImages;
+                        const discards = pendingDiscards;
+                        pendingImages = [];
+                        pendingDiscards = [];
+                        if (!images.length && !discards.length) return saving;
+                        saving = saving.then(() => timer.time('save', () => dataset.saveImageResults(job.folder, images, discards)))
+                            .catch(e => {
                                 console.error('Failed to save records:', e);
-                            }).finally(() => {
-                                isSaving = false;
+                                errors.value++;
                             });
-                        }
-                    });
+                        return saving;
+                    };
 
-                    const MAX_IN_FLIGHT = CONCURRENCY * 2;
+                    const processOne = async (img: string) => {
+                        if (stop.value) return;
+                        const path = folderPath + img;
+                        let result: ScannedImage | null = null;
+                        try {
+                            result = await eng.process(path, timer);
+                        } catch (e) {
+                            console.error('Detection failed for', path, e);
+                            errors.value++;
+                        }
+                        if (result) {
+                            if (result.persons.length) {
+                                pendingImages.push({filename: img, persons: toRecords(img, result, eng)});
+                                peopleFound.value += result.persons.length;
+                                lowQuality.value += result.persons.filter(p => p.quality === 'low').length;
+                            } else {
+                                pendingDiscards.push({filename: img, engine: eng.id});
+                            }
+                            const first = result.persons[0];
+                            landmarks.value = first
+                                ? first.candidate.normalized.map((point, i) => ({point, visibility: first.candidate.visibility[i]}))
+                                : [];
+                            prevImgUrl.value = fileUrl(path);
+                        }
+                        currFile.value = path;
+                        currImgUrl.value = fileUrl(path);
+
+                        timer.imageDone();
+                        progress.value += 1;
+                        imagesPerSec.value = timer.imagesPerSec;
+                        stages.value = timer.summary();
+                        status.value = eng.status();
+                        if (imagesPerSec.value > 0) {
+                            remainingSecs.value = Math.round((total.value - progress.value) / imagesPerSec.value);
+                        }
+                        if (pendingImages.length + pendingDiscards.length >= SAVE_EVERY_N) flush();
+                    };
+
+                    const MAX_IN_FLIGHT = eng.imagesInFlight;
                     const executing = new Set<Promise<void>>();
-                    for (const task of tasks) {
+                    for (const img of job.images) {
                         if (stop.value) break;
-                        const p = task();
+                        const p = processOne(img);
                         executing.add(p);
                         const clean = () => executing.delete(p);
                         p.then(clean).catch(clean);
-                        
                         if (executing.size >= MAX_IN_FLIGHT) {
                             await Promise.race(executing);
                         }
                     }
                     await Promise.all(executing);
-
-                    await dataset.saveFolderRecords(job.folder);
-                    if (stop.value) {
-                        break;
-                    }
+                    await flush();
+                    // Reload so the in-memory records, features and person indices match data.db.
+                    await dataset.reloadFolder(job.folder);
                 }
             } catch (e) {
                 console.error(e);
                 showAlertDialog('An error occurred: ' + e);
             }
             stopCountdown();
-            if (pool) {
-                pool.terminate();
-                pool = null;
-            }
-            if (!stop.value) {
+            await disposeEngine();
+            if (!stop.value && total.value) {
+                console.info('[scan] images/sec', timer.imagesPerSec.toFixed(2), timer.summary());
                 if ('Notification' in window && Notification.permission === 'granted') {
                     new Notification('Pose Search Native', {
-                        body: `Scanning complete! Processed ${total.value} photos.`,
+                        body: `Scanning complete! Processed ${total.value} photos (${timer.imagesPerSec.toFixed(2)} images/sec).`,
                         icon: '/favicon.ico',
                         silent: false
                     });
@@ -395,6 +291,13 @@ export default defineComponent({
             currImgUrl,
             remaining,
             stop,
+            status,
+            stages,
+            imagesPerSec,
+            errors,
+            peopleFound,
+            lowQuality,
+            settings,
         };
     }
 });

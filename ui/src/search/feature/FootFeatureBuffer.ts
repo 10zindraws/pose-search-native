@@ -1,10 +1,8 @@
 import PhotoPoseLandmarks from '../../utils/PhotoPoseLandmarks';
-import { EXTREMITY_VISIBILITY_ACCEPTABLE_THRESHOLD } from '../constants';
 import {
     getNormal,
     getQuatFromForwardUp,
     normalizedLandmarkToViewSpace,
-    avg
 } from '../math';
 import { getVerticalInDir } from '../../utils/math/math';
 import FeatureBuffer from './FeatureBuffer';
@@ -23,8 +21,7 @@ export default class FootFeatureBuffer implements FeatureBuffer {
             const aspect = photo.width / photo.height;
             const offset = i * BUFFER_STEP;
 
-            const confL = avg(visibility[27], visibility[29], visibility[31]);
-            if (confL >= EXTREMITY_VISIBILITY_ACCEPTABLE_THRESHOLD) {
+            { // L: visibility is gated at match time (search/reliability.ts)
                 const ankle = normalizedLandmarkToViewSpace(normalized[27], aspect);
                 const heel = normalizedLandmarkToViewSpace(normalized[29], aspect);
                 const index = normalizedLandmarkToViewSpace(normalized[31], aspect);
@@ -38,8 +35,7 @@ export default class FootFeatureBuffer implements FeatureBuffer {
                 buffer[offset + 3] = rotation[3];
             }
 
-            const confR = avg(visibility[28], visibility[30], visibility[32]);
-            if (confR >= EXTREMITY_VISIBILITY_ACCEPTABLE_THRESHOLD) {
+            { // R: visibility is gated at match time (search/reliability.ts)
                 const ankle = normalizedLandmarkToViewSpace(normalized[28], aspect);
                 const heel = normalizedLandmarkToViewSpace(normalized[30], aspect);
                 const index = normalizedLandmarkToViewSpace(normalized[32], aspect);

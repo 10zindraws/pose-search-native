@@ -1,6 +1,5 @@
 import PhotoPoseLandmarks from '../../utils/PhotoPoseLandmarks';
-import {LANDMARK_VISIBILITY_ACCEPTABLE_THRESHOLD} from '../constants';
-import {avg, getNormalInLocalSpace} from '../math';
+import {getNormalInLocalSpace} from '../math';
 import FeatureBuffer from './FeatureBuffer';
 
 const BUFFER_STEP = 6;
@@ -18,11 +17,7 @@ export default class UpperArmFeatureBuffer implements FeatureBuffer {
 
             const offset = i * BUFFER_STEP;
 
-            const confL = Math.min(
-                avg(visibility[12], visibility[11], visibility[23]),
-                avg(visibility[11], visibility[13])
-            );
-            if (confL >= LANDMARK_VISIBILITY_ACCEPTABLE_THRESHOLD) {
+            { // L: visibility is gated at match time (search/reliability.ts)
                 const leftUpperArmLocalDir = getNormalInLocalSpace(
                     world[12], world[11],
                     world[23], world[11],
@@ -33,11 +28,7 @@ export default class UpperArmFeatureBuffer implements FeatureBuffer {
                 buffer[offset + 2] = leftUpperArmLocalDir[2];
             }
 
-            const confR = Math.min(
-                avg(visibility[11], visibility[12], visibility[24]),
-                avg(visibility[12], visibility[14])
-            );
-            if (confR >= LANDMARK_VISIBILITY_ACCEPTABLE_THRESHOLD) {
+            { // R: visibility is gated at match time (search/reliability.ts)
                 const rightUpperArmLocalDir = getNormalInLocalSpace(
                     world[11], world[12],
                     world[24], world[12],

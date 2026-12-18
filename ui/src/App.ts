@@ -19,6 +19,7 @@ import CustomMatcher from './search/matcher/CustomMatcher';
 import HandMatcher from './search/matcher/HandMatcher';
 import FootMatcher from './search/matcher/FootMatcher';
 import {search, SearchResult} from './search/search';
+import {useSearchSettings} from './search/settings';
 
 // ─── localStorage key ─────────────────────────────────────────────────────────
 const GENDER_FILTER_KEY = 'pose-search-gender-filter';
@@ -34,6 +35,7 @@ export default defineComponent({
     },
     setup() {
         const dataset = useDataset();
+        const searchSettings = useSearchSettings();
 
         // ── Gender filter (persisted in localStorage) ─────────────────────────
         const ALL_GENDER_FILTERS: GenderFilter[] = ['Female', 'Male', 'Both'];
@@ -226,6 +228,7 @@ export default defineComponent({
 
         return {
             dataset,
+            searchSettings,
             genderFilter,
             ALL_GENDER_FILTERS,
             attireFilter,

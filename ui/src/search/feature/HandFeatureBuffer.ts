@@ -1,11 +1,9 @@
 import PhotoPoseLandmarks from '../../utils/PhotoPoseLandmarks';
-import { EXTREMITY_VISIBILITY_ACCEPTABLE_THRESHOLD } from '../constants';
 import {
     getNormal,
     getQuatFromForwardUp,
     mid,
     normalizedLandmarkToViewSpace,
-    avg
 } from '../math';
 import { getVerticalInDir } from '../../utils/math/math';
 import FeatureBuffer from './FeatureBuffer';
@@ -24,8 +22,7 @@ export default class HandFeatureBuffer implements FeatureBuffer {
             const aspect = photo.width / photo.height;
             const offset = i * BUFFER_STEP;
 
-            const confL = avg(visibility[15], visibility[17], visibility[19], visibility[21]);
-            if (confL >= EXTREMITY_VISIBILITY_ACCEPTABLE_THRESHOLD) {
+            { // L: visibility is gated at match time (search/reliability.ts)
                 const wrist = normalizedLandmarkToViewSpace(normalized[15], aspect);
                 const pinky = normalizedLandmarkToViewSpace(normalized[17], aspect);
                 const index = normalizedLandmarkToViewSpace(normalized[19], aspect);
@@ -40,8 +37,7 @@ export default class HandFeatureBuffer implements FeatureBuffer {
                 buffer[offset + 3] = rotation[3];
             }
 
-            const confR = avg(visibility[16], visibility[18], visibility[20], visibility[22]);
-            if (confR >= EXTREMITY_VISIBILITY_ACCEPTABLE_THRESHOLD) {
+            { // R: visibility is gated at match time (search/reliability.ts)
                 const wrist = normalizedLandmarkToViewSpace(normalized[16], aspect);
                 const pinky = normalizedLandmarkToViewSpace(normalized[18], aspect);
                 const index = normalizedLandmarkToViewSpace(normalized[20], aspect);

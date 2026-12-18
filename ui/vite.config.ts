@@ -1,4 +1,5 @@
 import vue from '@vitejs/plugin-vue';
+import {resolve} from 'path';
 import {defineConfig} from 'vite';
 import string from 'vite-plugin-string';
 
@@ -15,7 +16,14 @@ export default defineConfig({
         }),
     ],
     build: {
-        outDir: '../server/public'
+        outDir: '../server/public',
+        rollupOptions: {
+            input: {
+                main: resolve(__dirname, 'index.html'),
+                // Developer page for the golden evaluation set (needs the server's /golden endpoints).
+                golden: resolve(__dirname, 'golden.html'),
+            },
+        },
     },
     server: {
         host: '0.0.0.0',

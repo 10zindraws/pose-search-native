@@ -1,6 +1,5 @@
 import PhotoPoseLandmarks from '../../utils/PhotoPoseLandmarks';
-import {LANDMARK_VISIBILITY_ACCEPTABLE_THRESHOLD} from '../constants';
-import {avg, getNormal, normalizedLandmarkToViewSpace} from '../math';
+import {getNormal, normalizedLandmarkToViewSpace} from '../math';
 import FeatureBuffer from './FeatureBuffer';
 
 const BUFFER_STEP = 6;
@@ -19,11 +18,7 @@ export default class CalfFeatureBuffer implements FeatureBuffer {
 
             const offset = i * BUFFER_STEP;
 
-            const confL = Math.min(
-                avg(visibility[23], visibility[25]),
-                avg(visibility[25], visibility[27])
-            );
-            if (confL >= LANDMARK_VISIBILITY_ACCEPTABLE_THRESHOLD) {
+            { // L: visibility is gated at match time (search/reliability.ts)
                 const kneeView = normalizedLandmarkToViewSpace(normalized[25], aspect);
                 const ankleView = normalizedLandmarkToViewSpace(normalized[27], aspect);
                 const calfViewNormal = getNormal(kneeView, ankleView);
@@ -32,11 +27,7 @@ export default class CalfFeatureBuffer implements FeatureBuffer {
                 buffer[offset + 2] = calfViewNormal[2];
             }
 
-            const confR = Math.min(
-                avg(visibility[24], visibility[26]),
-                avg(visibility[26], visibility[28])
-            );
-            if (confR >= LANDMARK_VISIBILITY_ACCEPTABLE_THRESHOLD) {
+            { // R: visibility is gated at match time (search/reliability.ts)
                 const kneeView = normalizedLandmarkToViewSpace(normalized[26], aspect);
                 const ankleView = normalizedLandmarkToViewSpace(normalized[28], aspect);
                 const calfViewNormal = getNormal(kneeView, ankleView);

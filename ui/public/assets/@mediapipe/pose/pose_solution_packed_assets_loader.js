@@ -1,5 +1,4 @@
-
-  var Module = typeof createMediapipeSolutionsPackedAssets !== 'undefined' ? createMediapipeSolutionsPackedAssets : {};
+var Module = typeof createMediapipeSolutionsPackedAssets !== 'undefined' ? createMediapipeSolutionsPackedAssets : {};
   
   if (!Module.expectedDataFileDownloads) {
     Module.expectedDataFileDownloads = 0;
@@ -193,4 +192,3 @@ Module['FS_createPath']("/third_party/mediapipe/modules", "pose_detection", true
    loadPackage({"files": [{"filename": "/third_party/mediapipe/modules/pose_detection/pose_detection.tflite", "start": 0, "end": 2962288, "audio": 0}], "remote_package_size": 2962288, "package_uuid": "5d5df2fa-6778-4cc4-9625-89f11777bd80"});
   
   })();
-  

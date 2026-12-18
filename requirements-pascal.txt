@@ -1,0 +1,31 @@
+# Offline tools environment for the GTX 1080 Ti (Pascal, sm_61). Developer only, never shipped.
+# Python 3.12 (64-bit), in its own virtual environment. From the repository root (PowerShell):
+#
+#   py -3.12 -m venv .venv-tools
+#   .\.venv-tools\Scripts\Activate.ps1
+#   python -m pip install --upgrade pip
+#   python -m pip install "torch==2.14.*" "torchvision==0.29.*" --index-url https://download.pytorch.org/whl/cu126
+#   python -m pip install -r tools/requirements-pascal.txt
+#   python -m pip install rtmlib==0.0.16 --no-deps
+#
+# rtmlib is installed with --no-deps on purpose: it depends on the CPU-only "onnxruntime" package,
+# which would replace onnxruntime-directml (both install the same "onnxruntime" module).
+# It only needs numpy, opencv and tqdm, which are listed below.
+#
+# Rules for this machine:
+#   - Never use the cu128, cu129 or cu13x indexes and never install torch >= 2.15: those wheels have
+#     no Pascal (sm_61) kernels. PyTorch 2.14.x + CUDA 12.6 is the last prebuilt line for Pascal.
+#   - Do not install onnxruntime-gpu >= 1.27 (CUDA 13, needs sm_75+). Use onnxruntime-directml on Windows.
+#   - NVIDIA driver branch 580 is the last one for Pascal.
+#   - Export every model for the app in FP32 (Pascal runs FP16 at 1/64 rate): no .half(), no FP16 conversion.
+#
+# torch/torchvision are pinned here too so `pip check` catches a wrong install; the command above
+# must be used to get the cu126 build.
+torch==2.14.*
+torchvision==0.29.*
+onnx==1.23.2
+onnxruntime-directml==1.24.4 ; sys_platform == "win32"
+onnxruntime==1.32.0 ; sys_platform != "win32"
+numpy==2.5.5
+opencv-python==5.1.0.95
+tqdm

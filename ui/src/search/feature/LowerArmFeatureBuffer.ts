@@ -1,6 +1,5 @@
 import PhotoPoseLandmarks from '../../utils/PhotoPoseLandmarks';
-import {LANDMARK_VISIBILITY_ACCEPTABLE_THRESHOLD} from '../constants';
-import {avg, getNormal, normalizedLandmarkToViewSpace} from '../math';
+import {getNormal, normalizedLandmarkToViewSpace} from '../math';
 import FeatureBuffer from './FeatureBuffer';
 
 const BUFFER_STEP = 6;
@@ -19,11 +18,7 @@ export default class LowerArmFeatureBuffer implements FeatureBuffer {
 
             const offset = i * BUFFER_STEP;
 
-            const confL = Math.min(
-                avg(visibility[11], visibility[13]),
-                avg(visibility[13], visibility[15])
-            );
-            if (confL >= LANDMARK_VISIBILITY_ACCEPTABLE_THRESHOLD) {
+            { // L: visibility is gated at match time (search/reliability.ts)
                 const elbowView = normalizedLandmarkToViewSpace(normalized[13], aspect);
                 const wristView = normalizedLandmarkToViewSpace(normalized[15], aspect);
                 const leftLowerArmDir = getNormal(elbowView, wristView);
@@ -32,11 +27,7 @@ export default class LowerArmFeatureBuffer implements FeatureBuffer {
                 buffer[offset + 2] = leftLowerArmDir[2];
             }
 
-            const confR = Math.min(
-                avg(visibility[12], visibility[14]),
-                avg(visibility[14], visibility[16])
-            );
-            if (confR >= LANDMARK_VISIBILITY_ACCEPTABLE_THRESHOLD) {
+            { // R: visibility is gated at match time (search/reliability.ts)
                 const elbowView = normalizedLandmarkToViewSpace(normalized[14], aspect);
                 const wristView = normalizedLandmarkToViewSpace(normalized[16], aspect);
                 const rightLowerArmDir = getNormal(elbowView, wristView);
